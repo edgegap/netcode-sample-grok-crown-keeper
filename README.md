@@ -26,8 +26,10 @@ your page ──Find match──> Edgegap matchmaker ──starts──> one Nod
 Verified on Edgegap on 2026-11-30: two browser tabs joined one server in Toronto directly
 (`?server=`) and played a match with two bots, and the server stopped itself afterwards; two
 headless players then played a full match on a second server (a bot kept the crown for 20 s), and
-that server stopped itself about 20 seconds after the results screen. Cost of a match: one 0.25
-vCPU server for about a minute.
+that server stopped itself about 20 seconds after the results screen. Through the matchmaker, two
+headless players were matched onto one server in 15 seconds, played a full match, and the server
+stopped itself 11 seconds after it; then two browser tabs clicked **Find match** and landed on the
+same server with two bots. Cost of a match: one 0.25 vCPU server for about a minute.
 
 ## What you need
 
@@ -235,15 +237,20 @@ players...".
    `.github/workflows/pages.yml`, and add `https://<org>.github.io` to the CORS list).
 2. Actions > **Matchmaker e2e** > Run workflow (it reads `client/config.js`). Two headless players
    queue, land on the same server, play a match, and the test checks that the server stopped
-   itself, and prints `PASS`. The same two headless players can also play on a server you started
-   yourself in step 6, which is how this example's Edgegap run was checked:
+   itself. The passing run for this example:
 
    ```
-   SERVER_URL=wss://<fqdn>:<external port> node tests/local-match.mjs
-   playing on wss://083c732ae8ca.pr.edgegap.net:31654
-   result: Zed (bot) keeps the crown!; scores: Zed (bot) 20, local-1 0, local-2 0, Rusty (bot) 0
+   e2e-1: SEARCHING after 2s
+   e2e-1: MATCH_FOUND after 13s
+   e2e-1: HOST_ASSIGNED after 15s
+   server: wss://<id>.pr.edgegap.net:<port>
+   result: e2e-2 keeps the crown!; scores: e2e-2 20, e2e-1 0, Rusty (bot) 0, Zed (bot) 0
+   deployment stopped itself 11s after the match
    PASS
    ```
+
+   The same two headless players can also play on a server you started yourself in step 6:
+   `SERVER_URL=wss://<fqdn>:<external port> node tests/local-match.mjs`.
 
 3. Open the page in two browser windows and click **Find match** in both within 20 seconds. Both
    land in the same match with two bots, on a server near you. `?autoplay=1` on the URL starts
