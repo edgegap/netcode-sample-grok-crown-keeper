@@ -1,5 +1,7 @@
 # How to make a multiplayer game with Grok
 
+![Make Your Grok Game Multiplayer](docs/images/card.jpg)
+
 A worked example you can follow step by step: **Grok** (grok.com) writes a single-player browser
 game as one HTML file that plays in its preview pane, then **Edgegap** takes it online with one
 authoritative server per match, plus a matchmaker if you want a Find match button. Crown Keeper, a
