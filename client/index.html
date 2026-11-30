@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crown Keeper</title>
+<!-- The Edgegap JS SDK (matchmaker client), pinned with an integrity hash. Added for online play. -->
+<script type="importmap">
+  {
+    "imports": {
+      "@edgegap/sdk": "https://cdn.jsdelivr.net/npm/@edgegap/sdk@1.1.0/dist/browser/edgegap.js"
+    },
+    "integrity": {
+      "https://cdn.jsdelivr.net/npm/@edgegap/sdk@1.1.0/dist/browser/edgegap.js": "sha384-U8KQMl3e8xF4aAIJJMXV8IdkCKWiHSQhHISsedbG4z/L99dNOq5FoRlMgPDYgNUF"
+    }
+  }
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #1a1a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: system-ui, sans-serif;
+    color: #eee;
+    overflow: hidden;
+  }
+  canvas {
+    background: #16213e;
+    border: 4px solid #e94560;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(233, 69, 96, 0.3);
+    max-width: 95vw;
+    max-height: 85vh;
+  }
+  #hud {
+    margin-top: 12px;
+    font-size: 15px;
+    letter-spacing: 0.5px;
+    text-align: center;
+  }
+  #hud span { margin: 0 10px; }
+  /* Online play (added for Edgegap) */
+  #net { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; font-size: 14px; }
+  #net button { background: #e94560; color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  #net button:disabled { opacity: 0.5; cursor: default; }
+  #net-status { color: #ffd700; }
+</style>
+</head>
+<body>
+<!-- Online play (added for Edgegap) -->
+<div id="net">
+  <button id="find-btn">Find match</button>
+  <button id="local-btn" hidden>Local server :7777</button>
+  <button id="cancel-btn" hidden>Cancel</button>
+  <span id="net-status"></span>
+</div>
+<canvas id="c" width="800" height="800"></canvas>
+<div id="hud"></div>
+
+<script type="module">
+import { createWorld, addPlayer, removePlayer, setInput, botInput, step } from "./rules.js";
+/* rules: ./rules.js (generated from ../artifact/crown-keeper.html) */
+import { LOCAL_PORT, autoplay, cancelMatchmaking, directServer, findMatch, joinServer, loadConfig } from "./online.js";
+
+(function () {
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+  var hud = document.getElementById('hud');
+
+  var world = createWorld();
+  addPlayer(world, 'you', 'You', false);
+  addPlayer(world, 'bot1', 'Sir Bot', true);
+  addPlayer(world, 'bot2', 'Dame Bot', true);
+  addPlayer(world, 'bot3', 'Sir Circuit', true);
+
+  var keys = {};
+  window.addEventListener('keydown', function (e) {
+    keys[e.code] = true;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','KeyW','KeyA','KeyS','KeyD'].indexOf(e.code) >= 0) {
+      e.preventDefault();
+    }
+    if (mode === 'solo' && world.finished && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyR')) {
+      restart();
+    }
+  });
+  window.addEventListener('keyup', function (e) {
+    keys[e.code] = false;
+  });
+
+  function restart() {
+    world = createWorld();
+    addPlayer(world, 'you', 'You', false);
+    addPlayer(world, 'bot1', 'Sir Bot', true);
+    addPlayer(world, 'bot2', 'Dame Bot', true);
+    addPlayer(world, 'bot3', 'Sir Circuit', true);
+  }
+
+  function getPlayerName(id) {
+    for (var i = 0; i < world.players.length; i++) {
+      if (world.players[i].id === id) return world.players[i].name;
+    }
+    return id;
+  }
+
+  var last = performance.now();
+  function loop(now) {
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    if (mode === 'online' && net) onlineFrame(dt);
+    if (mode === 'solo' && !world.finished) {
+      setInput(world, 'you', {
+        up: !!(keys['ArrowUp'] || keys['KeyW']),
+        down: !!(keys['ArrowDown'] || keys['KeyS']),
+        left: !!(keys['ArrowLeft'] || keys['KeyA']),
+        right: !!(keys['ArrowRight'] || keys['KeyD'])
+      });
+      step(world, dt);
+    }
+
+    // render
+    ctx.clearRect(0, 0, 800, 800);
+
+    // arena floor
+    ctx.fillStyle = '#0f3460';
+    ctx.fillRect(0, 0, 800, 800);
+    // subtle grid
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth = 1;
+    for (var g = 0; g <= 800; g += 40) {
+      ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, 800); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(800, g); ctx.stroke();
+    }
+
+    // crown (if free)
+    if (world.crown.holderId === null) {
+      drawCrown(world.crown.x, world.crown.y, 1);
+    }
+
+    // players
+    for (var i = 0; i < world.players.length; i++) {
+      var p = world.players[i];
+      // body
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // face direction from velocity
+      var spd = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+      if (spd > 8) {
+        var ang = Math.atan2(p.vy, p.vx);
+        ctx.beginPath();
+        ctx.arc(p.x + Math.cos(ang) * 10, p.y + Math.sin(ang) * 10, 6, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fill();
+      }
+
+      // name
+      ctx.fillStyle = '#fff';
+      ctx.font = '13px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.name + (mode === 'online' && p.id === HUMAN ? ' (you)' : ''), p.x, p.y - p.radius - 8);
+
+      // crown on head if holder
+      if (world.crown.holderId === p.id) {
+        drawCrown(p.x, p.y - p.radius - 10, 0.85);
+      }
+    }
+
+    // hold times bar
+    ctx.font = '14px system-ui';
+    ctx.textAlign = 'left';
+    var barY = 18;
+    for (var i = 0; i < world.players.length; i++) {
+      var p = world.players[i];
+      var t = world.holdTime[p.id] || 0;
+      var pct = Math.min(1, t / world.winTime);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(12, barY - 12, 160, 18);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(12, barY - 12, 160 * pct, 18);
+      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+      ctx.strokeRect(12, barY - 12, 160, 18);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(p.name + ' ' + t.toFixed(1) + 's', 18, barY + 2);
+      barY += 24;
+    }
+
+    // online waiting / countdown screens (added for Edgegap)
+    if (mode === 'online' && netMessage) {
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillRect(0, 0, 800, 800);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 42px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(netMessage[0], 400, 380);
+      ctx.font = '22px system-ui';
+      ctx.fillText(netMessage[1], 400, 430);
+    }
+
+    // results overlay
+    if (world.finished && !(mode === 'online' && netMessage)) {
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillRect(0, 0, 800, 800);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 42px system-ui';
+      ctx.textAlign = 'center';
+      var wname = getPlayerName(world.winnerId);
+      ctx.fillText(wname + ' Wins!', 400, 360);
+      ctx.font = '22px system-ui';
+      ctx.fillText('Hold the crown for 20 seconds total', 400, 410);
+      ctx.fillText(mode === 'online' ? 'The server closes the match in a few seconds' : 'Press Space / R to restart', 400, 460);
+    }
+
+    // hud text
+    var lines = [];
+    for (var i = 0; i < world.players.length; i++) {
+      var p = world.players[i];
+      var t = (world.holdTime[p.id] || 0).toFixed(1);
+      lines.push(p.name + ': ' + t + 's');
+    }
+    hud.textContent = lines.join('   ·   ') + '   |   WASD / Arrows  ·  First to 20s holds the crown';
+
+    requestAnimationFrame(loop);
+  }
+
+  function drawCrown(x, y, scale) {
+    scale = scale || 1;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffd700';
+    ctx.strokeStyle = '#b8860b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-16, 8);
+    ctx.lineTo(-16, -2);
+    ctx.lineTo(-8, 4);
+    ctx.lineTo(0, -10);
+    ctx.lineTo(8, 4);
+    ctx.lineTo(16, -2);
+    ctx.lineTo(16, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // jewels
+    ctx.fillStyle = '#e94560';
+    ctx.beginPath(); ctx.arc(0, -2, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#53d8fb';
+    ctx.beginPath(); ctx.arc(-10, 2, 2.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(10, 2, 2.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // ---- Online (added for Edgegap) ----
+  // The server runs the same rules (./rules.js) and sends its world 20 times a second. This page
+  // sends the four buttons, draws the server's world with Grok's renderer above, and eases knights
+  // toward the server's positions so 20 updates a second still look smooth.
+  var mode = 'solo', net = null, netMessage = null;
+  var HUMAN = 'you'; // online: the server's player id
+  var myName = 'Knight' + Math.floor(Math.random() * 900 + 100);
+  var findBtn = document.getElementById('find-btn'), localBtn = document.getElementById('local-btn');
+  var cancelBtn = document.getElementById('cancel-btn'), netStatus = document.getElementById('net-status');
+  if (['localhost', '127.0.0.1'].includes(location.hostname)) localBtn.hidden = false;
+  function setStatus(t) { netStatus.textContent = t; }
+  function setBusy(busy) { findBtn.disabled = busy; localBtn.disabled = busy; }
+
+  async function playOnline(how) {
+    if (net) return;
+    setBusy(true);
+    try {
+      var url = how === 'direct' ? directServer : how === 'local' ? 'ws://' + location.hostname + ':' + LOCAL_PORT : null, ticket;
+      if (how === 'find') {
+        var cfg = await loadConfig();
+        if (!cfg.matchmakerUrl || !cfg.matchmakerToken) throw new Error('No matchmaker set: fill in client/config.js, or add ?mm=<url>&token=<token> to the page URL');
+        cancelBtn.hidden = false;
+        var found = await findMatch(cfg, setStatus);
+        url = found.url; ticket = found.ticketId;
+      }
+      cancelBtn.hidden = true;
+      setStatus('Connecting...');
+      net = await joinServer(url, myName, ticket, { onState: onServerState, onClose: onServerClose, onStatus: setStatus });
+      mode = 'online'; HUMAN = net.myId; setStatus('');
+      netMessage = ['Waiting for players', 'Bots fill the empty seats.'];
+    } catch (err) {
+      net = null; cancelBtn.hidden = true; setBusy(false);
+      setStatus((err && err.message) || 'Could not find a match');
+    }
+  }
+  function onServerState(msg) {
+    var s = msg.s, prev = {};
+    if (mode === 'online') world.players.forEach(function (p) { prev[p.id] = p; });
+    s.players.forEach(function (p) { p.tx = p.x; p.ty = p.y; if (prev[p.id]) { p.x = prev[p.id].x; p.y = prev[p.id].y; } });
+    delete s.ev;
+    world = s;
+    if (msg.phase === 'waiting') netMessage = ['Waiting for players', msg.waitingFor ? msg.waitingFor + ' more on the way.' : 'Bots fill the empty seats.'];
+    else if (msg.phase === 'countdown') netMessage = [String(msg.timer || 'Go'), 'Your knight is labelled (you).'];
+    else if (msg.phase === 'playing') { netMessage = null; setStatus(''); }
+    else if (msg.phase === 'over') { netMessage = null; if (msg.result) setStatus(msg.result.winner); }
+  }
+  function onlineFrame(dt) {
+    net.sendInput({ // throttled in online.js
+      up: !!(keys['ArrowUp'] || keys['KeyW']),
+      down: !!(keys['ArrowDown'] || keys['KeyS']),
+      left: !!(keys['ArrowLeft'] || keys['KeyA']),
+      right: !!(keys['ArrowRight'] || keys['KeyD'])
+    });
+    var k = Math.min(1, dt * 12);
+    world.players.forEach(function (p) {
+      if (p.tx === undefined) return;
+      p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k;
+      if (world.crown.holderId === p.id) { world.crown.x = p.x; world.crown.y = p.y - p.radius - 6; }
+    });
+  }
+  function onServerClose() {
+    net = null; mode = 'solo'; HUMAN = 'you'; netMessage = null; setBusy(false);
+    restart();
+    setStatus('Match over. Thanks for playing!');
+  }
+  findBtn.addEventListener('click', function () { playOnline('find'); });
+  localBtn.addEventListener('click', function () { playOnline('local'); });
+  cancelBtn.addEventListener('click', function () { cancelMatchmaking(); });
+  // Close the socket when the tab goes away, so an empty server stops itself quickly.
+  addEventListener('pagehide', function () { if (net) net.close(); });
+
+  requestAnimationFrame(loop);
+  // ?server=wss://<fqdn>:<port> joins one deployment directly; ?autoplay=1 clicks Find match.
+  if (directServer) playOnline('direct'); else if (autoplay === '1') playOnline('find'); else if (autoplay === 'local') playOnline('local');
+})();
+</script>
+</body>
+</html>

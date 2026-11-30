@@ -1,0 +1,19 @@
+{
+  "name": "crown-keeper",
+  "private": true,
+  "type": "module",
+  "description": "Crown Keeper: a browser game written by Grok as one HTML file, made online multiplayer on Edgegap",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "split": "node tools/split-artifact.mjs artifact/crown-keeper.html",
+    "check:rules": "node tools/split-artifact.mjs artifact/crown-keeper.html --check",
+    "server": "node server/main.js",
+    "client": "npx -y http-server client -p 8080 -c-1",
+    "test:local": "npm run check:rules && node tests/local-match.mjs",
+    "e2e": "node tests/e2e.mjs crown-keeper 2"
+  },
+  "dependencies": {
+    "@edgegap/sdk": "^1.1.0",
+    "ws": "^8.22.1"
+  }
+}
