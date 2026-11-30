@@ -35,8 +35,8 @@ const [a, b] = reports;
 if (a.result?.winner !== b.result?.winner) problems.push("players saw different results");
 const scores = a.result?.ranking ?? [];
 const total = scores.reduce((s, p) => s + p.score, 0);
-if (!total) problems.push("nobody was ranked (no explosions?)");
-if (a.players.length !== 4) problems.push(`expected 4 runners (2 players + 2 bots), saw ${a.players.length}`);
+if (!total) problems.push("nobody was ranked (nobody held the crown?)");
+if (a.players.length !== 4) problems.push(`expected 4 knights (2 players + 2 bots), saw ${a.players.length}`);
 
 console.log(`result: ${a.result?.winner}; scores: ${scores.map((p) => `${p.name} ${p.score}`).join(", ")}`);
 server?.kill("SIGTERM");
