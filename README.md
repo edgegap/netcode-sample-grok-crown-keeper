@@ -39,8 +39,8 @@ same server with two bots. Cost of a match: one 0.25 vCPU server for about a min
   a free account with the model picker on Fast, the default.
 - An Edgegap account (app.edgegap.com). The free tier is enough: one matchmaker that stops about
   3 hours after each start, one server at a time.
-- A GitHub repo. GitHub Actions builds the server image, so you don't need Docker on your computer.
-- Node.js 22 to run the split script and the local tests.
+- Node.js 22 to run the split script, the local tests and the setup script, and Docker to build the server image (or a GitHub repo: Actions can build it for you).
+- An Edgegap API token (app.edgegap.com > Account > API tokens), used by `scripts/edgegap-setup.mjs`.
 - Optional but recommended: an AI coding agent with the Edgegap MCP server connected
   (`https://mcp.edgegap.com/mcp`). Its `edgegap-grok` skill holds the prompt, the split script, the
   server templates, the matchmaker config and the tests used here.
@@ -49,15 +49,87 @@ same server with two bots. Cost of a match: one 0.25 vCPU server for about a min
 
 | Placeholder | Where it comes from | Where it goes |
 |---|---|---|
-| `<registry-project>` | Edgegap dashboard > Container Registry (looks like `edgegap-xxxxxxxx`) | GitHub variable `EDGEGAP_REGISTRY_PROJECT` |
-| registry username / token | Container Registry > Credentials | GitHub secrets `EDGEGAP_REGISTRY_USERNAME`, `EDGEGAP_REGISTRY_TOKEN` (never in the code) |
-| `<image-tag>` | The build summary of the Server image workflow (`YYYYMMDD-HHMM`) | App version tag and name, `matchmaker/crown-keeper.json` |
-| `<server-url>` | Deployments > your deployment: `wss://<fqdn>:<external port>` | `?server=` on the page URL (step 6) |
+| `<registry-project>` | `POST /v3/container-registry` (the setup script prints it; looks like `edgegap-xxxxxxxx`) | Image name |
+| Edgegap API token | Edgegap dashboard > Account > API tokens | `EDGEGAP_API_TOKEN` environment variable, or the GitHub secret of the same name (never in the code) |
+| `<image-tag>` | The setup script or the Server image workflow summary (UTC `YYYYMMDD-HHMM`) | App version tag and name, `matchmaker/crown-keeper.json` |
+| `<server-url>` | Your deployment's `gameport` address: `wss://<fqdn>:<external port>` | `?server=` on the page URL (step 6) |
 | `<page-origin>` | Where you serve `client/` (`http://localhost:8080`, `https://<org>.github.io`...) | `allowed_cors_origins` in `matchmaker/crown-keeper.json` |
-| `<matchmaker-url>`, `<matchmaker-token>` | Matchmaker page > API URL and Auth Token | `client/config.js` |
+| `<matchmaker-url>`, `<matchmaker-token>` | Printed by the setup script (`/v3/managed-services/matchmaking/instances/<id>/access`) | `client/config.js` |
 
 The matchmaker Auth Token is a client token: it can only ask for matches and is made to ship in
 game pages. Never put your Edgegap API token in the page, the repo or the image.
+
+## Set up with the API
+
+One script does steps 4, 5 and 7 with the Edgegap API (v3), no dashboard needed: it creates your container registry if needed, builds the image and pushes it with a short-lived credential (deleted after the push), creates the app `crown-keeper` and a version named with a UTC timestamp, creates and starts a matchmaker from [`matchmaker/crown-keeper.json`](matchmaker/crown-keeper.json), and prints its URL and token. It needs Node.js 22 and Docker. Create an API token (app.edgegap.com > Account > API tokens), then:
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"
+```
+
+```bash
+node scripts/edgegap-setup.mjs --origin https://<user>.github.io
+```
+
+PowerShell: `$env:EDGEGAP_API_TOKEN = "token <your API token>"`, then the same `node` command. `--origin` adds the origin that serves your page to `allowed_cors_origins` (`http://localhost:8080` is already there). The script is idempotent: it reuses the registry, the app and a matchmaker with the same `--name` (default `crown-keeper`). `--app`, `--version`, `--skip-image` and `--no-matchmaker` (stop after the app version) are in the script header; `--delete` stops and removes the matchmaker. The free tier runs up to 3 matchmakers per organization. Then put the printed URL and token in `client/config.js` (or `client/config.local.js`) and run `MM_URL=<url> MM_TOKEN=<token> node tests/e2e.mjs crown-keeper 2`. The token is the matchmaker's client token, not your Edgegap API token.
+
+### The same steps with curl
+
+`$EDGEGAP_API_TOKEN` holds `token <your API token>`; `<tag>` is a UTC timestamp such as `20261217-1530`.
+
+1. **Registry** (idempotent, no body; returns `registry_host` and `project`):
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v3/container-registry -H "Authorization: $EDGEGAP_API_TOKEN"
+   ```
+
+2. **Short-lived credentials** (returns `id`, `username`, `secret`), then log in, build, push, and delete them:
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v3/container-registry/short-lived-credentials -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" -d '{"label":"crown-keeper"}'
+   ```
+
+   ```bash
+   echo "<secret>" | docker login registry.edgegap.com --username "<username>" --password-stdin
+   ```
+
+   ```bash
+   docker build --platform linux/amd64 -f server/Dockerfile -t registry.edgegap.com/<project>/crown-keeper:<tag> .
+   ```
+
+   ```bash
+   docker push registry.edgegap.com/<project>/crown-keeper:<tag>
+   ```
+
+   ```bash
+   curl -X DELETE https://api.edgegap.com/v3/container-registry/short-lived-credentials/<id> -H "Authorization: $EDGEGAP_API_TOKEN"
+   ```
+
+3. **App and version**: 256 CPU units, 512 MB, port `7777` named `gameport` with protocol WS and TLS Upgrade on, max duration 30 minutes, the three env vars from step 5:
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v1/app -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" -d '{"name":"crown-keeper","is_active":true,"image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}'
+   ```
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v1/app/crown-keeper/version -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" -d '{"name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap","docker_image":"<project>/crown-keeper","docker_tag":"<tag>","req_cpu":256,"req_memory":512,"req_video":0,"max_duration":30,"restart_policy":"never","envs":[{"key":"EMPTY_TIMEOUT_S","value":"15"},{"key":"FIRST_JOIN_TIMEOUT_S","value":"60"},{"key":"RESULTS_SECONDS","value":"8"}],"ports":[{"name":"gameport","port":7777,"protocol":"WS","to_check":true,"tls_upgrade":true}]}'
+   ```
+
+4. **Matchmaker**: set `profiles["crown-keeper"].application.version` in `matchmaker/crown-keeper.json` to `<tag>` (and add your page's origin to `allowed_cors_origins`), then create the instance with that file as `config`, start it, and read its URL and token:
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v3/managed-services/matchmaking/instances -H "Authorization: $EDGEGAP_API_TOKEN" -H "Content-Type: application/json" -d '{"name":"crown-keeper","config":<contents of matchmaker/crown-keeper.json>,"tier":"free","location":null,"service_version":"3.3.3"}'
+   ```
+
+   ```bash
+   curl -X POST https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/start -H "Authorization: $EDGEGAP_API_TOKEN"
+   ```
+
+   ```bash
+   curl https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/access -H "Authorization: $EDGEGAP_API_TOKEN"
+   ```
+
+Prefer the dashboard? Container Registry, Applications and Matchmakers there offer the same steps.
 
 ## Step 1: Ask Grok for a game that can go online
 
@@ -166,27 +238,25 @@ the status line uses `textContent`, so there was no HTML to escape.
 checks the rules match the artifact, runs the local match test, and pushes the image to the
 Edgegap Container Registry as `registry.edgegap.com/<registry-project>/crown-keeper:<image-tag>`.
 
-One-time setup in the GitHub repo (Settings > Secrets and variables > Actions):
+One-time setup in the GitHub repo (Settings > Secrets and variables > Actions): the secret
+`EDGEGAP_API_TOKEN` (the value starts with `token `). The workflow asks the Edgegap API for a
+short-lived registry credential, pushes with it, and deletes it afterwards. No registry password is
+stored anywhere. To skip GitHub, `node scripts/edgegap-setup.mjs` does the same from your computer
+(see "Set up with the API" below).
 
-1. Variable `EDGEGAP_REGISTRY_PROJECT` = `<registry-project>`.
-2. Secrets `EDGEGAP_REGISTRY_USERNAME` and `EDGEGAP_REGISTRY_TOKEN` from the Credentials box. Don't
-   click Regenerate Token if other projects already push to that registry.
-
-> **Pitfall:** with its default settings, `docker/build-push-action` adds provenance attestations,
-> which wrap the image in a multi-manifest index. Edgegap then fails with "Unable to pull image from
-> registry". Keep `provenance: false` and `sbom: false` in the workflow, as this repo does.
+> **Pitfall:** `docker/build-push-action` adds provenance attestations by default, which wrap the image in a multi-manifest index; Edgegap then fails with "Unable to pull image from registry". This workflow uses a plain `docker build` and `docker push`, which pushes a single-platform manifest. If you switch to build-push-action, set `provenance: false` and `sbom: false`.
 
 **Done when:** the workflow's summary shows `Pushed registry.edgegap.com/...:<image-tag>`.
 
-## Step 5: Create the app version in the Edgegap dashboard
+## Step 5: Create the app version
 
-Applications > Create application (`crown-keeper`), then the version form:
+`node scripts/edgegap-setup.mjs` creates the application `crown-keeper` and this version for you (`POST /v1/app`, `POST /v1/app/crown-keeper/version`; raw calls in "Set up with the API"). The dashboard form (Applications > Create application) takes the same values:
 
 | Setting | Value | Why |
 |---|---|---|
 | Version name | `<image-tag>` | Easy to match builds to versions. |
 | vCPU | 0.25 (512 MB RAM) | Plenty for a 4-player Node.js match. |
-| Registry | Edgegap (registry.edgegap.com), repository `<registry-project>/crown-keeper`, tag `<image-tag>` | The dashboard fills the pull credentials. |
+| Registry | Edgegap (registry.edgegap.com), repository `<registry-project>/crown-keeper`, tag `<image-tag>` | Pull credentials are filled in for the Edgegap registry. |
 | Max duration | 30 minutes | A backstop: the server normally stops itself much earlier. |
 | Restart policy | Never | A crashed match should end, not restart half-played. |
 | Port | 7777, protocol **WS**, name `gameport`, **TLS Upgrade on** | Pages on https can only open `wss://`. Edgegap adds TLS in front, so the server stays plain `ws`. |
@@ -205,8 +275,8 @@ env vars.
 The quickest way online, and enough for playing with friends: start one server and share its
 address.
 
-1. Deployments > Create deployment, pick `crown-keeper` and `<image-tag>`, and place it near the
-   players (or let your coding agent call `edgegap_deploy` through the Edgegap MCP).
+1. Create a deployment of `crown-keeper` / `<image-tag>` near the players (`POST /v2/deploy`, the
+   dashboard's Deployments > Create deployment, or your coding agent's `edgegap_deploy` through the Edgegap MCP).
 2. When it is Ready, copy the `gameport` address: `wss://<fqdn>:<external port>` is `<server-url>`.
 3. Everyone opens `<page>?server=<server-url>`. The page joins that server straight away. Bots fill
    the empty seats, and the match starts 15 seconds after the first player joins.
@@ -218,19 +288,17 @@ list by itself once the match is over and everyone has left.
 
 For a **Find match** button that groups strangers and starts a server for each match:
 
-1. In `matchmaker/crown-keeper.json`, set `application.version` to `<image-tag>` and list every
-   `<page-origin>` in `allowed_cors_origins` (scheme + host + port; the file starts with
-   `http://localhost:8080`).
-2. Matchmakers > Create Matchmaker, upload the file, **Create and Start**. The dashboard may warn
-   that the image "is not cached" or "not valid" when it can't check a private registry: continue,
-   the end-to-end test proves it.
-3. Copy the **API URL** and **Auth Token** into `client/config.js` (or a git-ignored
-   `client/config.local.js` with the same shape, or `?mm=<url>&token=<token>` on the page URL).
+1. Run `node scripts/edgegap-setup.mjs --origin <page-origin>` (see "Set up with the API"): it fills
+   `application.version` in `matchmaker/crown-keeper.json` with your `<image-tag>`, adds every
+   `<page-origin>` to `allowed_cors_origins` (the file starts with `http://localhost:8080`), creates
+   the matchmaker instance, starts it, and prints its **API URL** and **Auth Token**.
+2. Put them in `client/config.js` (or a git-ignored `client/config.local.js` with the same shape, or
+   `?mm=<url>&token=<token>` on the page URL).
 
 The profile `crown-keeper` matches 2 to 4 players. After 20 seconds in the queue, a lone player gets a
 match on their own and bots fill the other seats, so nobody waits forever.
 
-**Done when:** the matchmaker shows ONLINE and **Find match** on the page says "Searching for
+**Done when:** the matchmaker is running and **Find match** on the page says "Searching for
 players...".
 
 ## Step 8: Prove it end to end
@@ -257,7 +325,7 @@ players...".
 3. Open the page in two browser windows and click **Find match** in both within 20 seconds. Both
    land in the same match with two bots, on a server near you. `?autoplay=1` on the URL starts
    Find match on page load.
-4. In the dashboard's Deployments list, nothing stays running after the match.
+4. `GET /v1/deployments` (or the Deployments list in the dashboard) shows nothing of yours running after the match.
 
 **Done when:** the e2e workflow prints `PASS` and the two windows played one match together.
 
@@ -268,11 +336,12 @@ Nothing here should run non-stop:
 - Each match server stops itself when the match ends (or 15 s after everyone leaves, or 60 s if
   nobody joins; 30 minutes at most). Stop a direct deployment from step 6 yourself if nobody joined
   it.
-- **Stop or delete the matchmaker** when you're done testing. On the free tier it stops by itself
-  about 3 hours after each start; Start or Quick Restart brings it back for the next session.
+- **Stop or delete the matchmaker** when you're done testing: `node scripts/edgegap-setup.mjs --delete`
+  removes it. On the free tier it stops by itself about 3 hours after each start; rerun the script (or
+  `POST .../instances/<id>/start`) for the next session.
 - If you published the page, players only get "Could not find a match" while the matchmaker is
   off; **Play vs bots** keeps working. Unpublish it (Settings > Pages) if you don't want it up.
-- The app version, registry images and GitHub secrets cost nothing while idle.
+- The app version, registry images and the GitHub secret cost nothing while idle.
 
 ## Troubleshooting
 
@@ -281,7 +350,7 @@ Nothing here should run non-stop:
 | `split-artifact: markers not found` | The file lost the marker lines. Ask Grok to put back the exact lines `/* RULES:BEGIN */` and `/* RULES:END */`. |
 | `split-artifact: the rules block uses browser-only or module code` | It names the line. Ask Grok to move that code outside the block (drawing, sounds and timers belong to the page). |
 | CI fails at "client/rules.js matches the artifact's rules block" | You saved a new file without running `npm run split`. Run it and commit `client/rules.js`. |
-| Deployment log: "Unable to pull image from registry" | `provenance: false` / `sbom: false` in the build, check the registry secrets, then put the new tag on the version. |
+| Deployment log: "Unable to pull image from registry" | no provenance/SBOM attestations in the build (plain `docker build`), check the push log, then put the new tag on the version. |
 | Find match fails immediately in the browser | The page's origin is missing from `allowed_cors_origins`, the matchmaker is stopped, or `client/config.js` has the wrong URL or token. |
 | "Server starting, connecting (n/10)" | Normal for a few seconds after a server is assigned. If it never connects, check the port is WS with TLS Upgrade on. |
 | Matched but the page shows nobody else | Both players must queue within 20 seconds of each other, or each gets their own match with bots. |
@@ -295,7 +364,7 @@ Nothing here should run non-stop:
    `matchmaker/` and `.github/workflows/` from this repo, run the split with `--page`, then adapt
    `server/game.js` to your rules (mostly the snapshot fields), `playLikeABot()` in
    `tests/headless-player.mjs`, and the online part of `client/index.html`.
-3. Follow steps 4 to 9 with your own placeholders.
+3. Follow steps 4 to 9 with your own placeholders (set `--app`, `--name` and the profile name in `scripts/edgegap-setup.mjs` and `matchmaker/`).
 
 ## Repo layout
 
@@ -305,7 +374,8 @@ Nothing here should run non-stop:
 - `client/rules.js`: generated from the artifact. Imported by the page and by the server.
 - `client/index.html`: Grok's page with online play added; `client/online.js`, `net.js`, `config.js`: Edgegap JS SDK matchmaking, the WebSocket client, the matchmaker settings.
 - `server/`: room, phases, bots, self-stop (Edgegap templates); `game.js` wraps the rules.
-- `matchmaker/crown-keeper.json`: matchmaker config to upload in the Edgegap dashboard.
+- `matchmaker/crown-keeper.json`: matchmaker config, sent to the Edgegap API by `scripts/edgegap-setup.mjs`.
+- `scripts/edgegap-setup.mjs`: registry, image push, app version, matchmaker, URL and token, all through Edgegap API v3.
 - `tests/`: local match test and matchmaker end-to-end test.
 - `.github/workflows/`: server image build, matchmaker e2e, optional GitHub Pages.
 
